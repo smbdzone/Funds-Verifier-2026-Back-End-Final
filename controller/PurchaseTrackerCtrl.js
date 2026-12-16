@@ -2,10 +2,13 @@ import Boat from '../models/boatModel.js'
 import Jewelry from '../models/jewelryModel.js'
 import Car from '../models/carModel.js'
 import Property from '../models/propertyModel.js'
+import User from '../models/userModel.js'
+
+const OBJECT_ID_RE = /^[a-f0-9]{24}$/i
 
 export const PurchaseTrackerForAssetHolder = async (req, res) => {
   try {
-    const userId = req.query.userId || req.query.userUUID
+    const userId = String(req.query.userId || req.query.userUUID || '').trim()
 
     if (!userId)
       return res
@@ -24,12 +27,34 @@ export const PurchaseTrackerForAssetHolder = async (req, res) => {
       })
     }
 
+    // Listings store the buyer as dealhunterId = the user's database _id, but
+    // the frontend sends the user's uuid. Querying with the uuid made MongoDB
+    // throw "Cast to ObjectId failed", so resolve it to the _id first.
+    let dealhunterId
+    if (
+      String(userId) === String(requester._id) ||
+      String(userId) === String(requester.uuid)
+    ) {
+      dealhunterId = requester._id
+    } else {
+      // Only admins reach here (checked above).
+      const target = OBJECT_ID_RE.test(userId)
+        ? await User.findById(userId).select('_id')
+        : await User.findOne({ uuid: userId }).select('_id')
+      if (!target) {
+        return res
+          .status(404)
+          .json({ success: false, message: 'User not found.' })
+      }
+      dealhunterId = target._id
+    }
+
     const getProductsWithType = async (
       Model,
       itemType,
       populateOptions = []
     ) => {
-      let query = Model.find({ dealhunterId: userId, isDeleted: false })
+      let query = Model.find({ dealhunterId, isDeleted: false })
 
       // Apply populate options if provided
       populateOptions?.forEach((pop) => {
@@ -76,9 +101,9 @@ export const PurchaseTrackerForAssetHolder = async (req, res) => {
       .status(200)
       .json({ message: 'Sales tracking of products', payload: allProducts })
   } catch (error) {
-    console.error('Error fetching sales tracker:', error)
+    console.error('Error fetching purchase tracker:', error)
     return res
       .status(500)
-      .json({ message: error?.message || 'Internal Server Error!' })
+      .json({ message: 'Could not load the purchase tracker.' })
   }
 }
