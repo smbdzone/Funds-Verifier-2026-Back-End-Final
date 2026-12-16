@@ -20,6 +20,20 @@ const transporter = nodemailer.createTransport({
   },
 })
 
+/**
+ * Jobs normally carry the UserPaymentDetails _id. Property jobs queued before
+ * this fix carry its uuid instead, and findById() on a uuid throws, so look
+ * those up by uuid. This lets already-queued property jobs charge correctly.
+ */
+const OBJECT_ID_RE = /^[a-f0-9]{24}$/i
+const findPaymentDetails = (id) => {
+  const value = String(id || '').trim()
+  if (!value) return null
+  return OBJECT_ID_RE.test(value)
+    ? UserPaymentDetails.findById(value)
+    : UserPaymentDetails.findOne({ uuid: value })
+}
+
 function StartPaymentWorker() {
   try {
     const worker = new Worker(
@@ -27,9 +41,14 @@ function StartPaymentWorker() {
       async (job) => {
         const data = job?.data
         if (data?.PaymentDetailsId) {
-          const PaymentDetails = await UserPaymentDetails.findById(
+          const PaymentDetails = await findPaymentDetails(
             data?.PaymentDetailsId
           )
+          if (!PaymentDetails) {
+            throw new Error(
+              `Payment details not found: ${data?.PaymentDetailsId}`
+            )
+          }
           const user = await User.findById(data?.userId, {
             isDeleted: false,
           }).select('email name')

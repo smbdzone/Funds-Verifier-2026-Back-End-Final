@@ -140,8 +140,11 @@ const createProduct = asyncHandler(async (req, res) => {
         const PaymentDetails = await UserPaymentDetails.create({
           userId: user?._id,
           userUUID: user?.uuid,
+          // assetId is required by the model; without it the save failed and
+          // the deferred evaluation fee was never scheduled for cars.
+          assetId: createPdt?.[0]?._id,
           assetTitle: createPdt?.[0]?.title,
-          assetType: 'property',
+          assetType: 'car',
           customerId: req?.body?.customerId,
           paymentMethod: req?.body?.paymentMethod,
         })
