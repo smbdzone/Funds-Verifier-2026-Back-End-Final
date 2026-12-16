@@ -12,6 +12,9 @@ const transactionSchema = new mongoose.Schema(
       default: 'stripe',
     },
     fvTransactionId: { type: String, unique: true, sparse: true },
+    // Stripe Checkout session this transaction was verified against (one
+    // transaction per session, so a paid session can't be recorded twice).
+    stripe_session_id: { type: String, unique: true, sparse: true },
     clozer_status: {
       type: String,
       enum: [

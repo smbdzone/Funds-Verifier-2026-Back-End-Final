@@ -84,6 +84,7 @@ import {
 } from '../helper/notifyAssetHolderListingEvents.js'
 import UserPaymentDetails from '../models/UserPaymentDetails.js'
 import { AddPaymentJob } from '../utils/jobs/index.js'
+import { verifyEvaluationPaymentForCreate, protectEvaluationFeeFieldsOnUpdate } from '../utils/evaluationPayment.js'
 import { PUBLIC_JEWELRY_FIELDS } from '../constants/publicFields.js'
 import {
   applyCardListPopulates,
@@ -104,6 +105,7 @@ const createProduct = asyncHandler(async (req, res) => {
   const session = await mongoose.startSession()
   session.startTransaction()
   const user = req.user
+  let evalPayment = null
   // console.log(user.uuid, req.body.userUUID)
   try {
     if (req.body.title) {
@@ -122,7 +124,22 @@ const createProduct = asyncHandler(async (req, res) => {
     stripNullPremiumRefs(req.body)
     sanitizeListingMediaObjectIds(req.body)
 
+    // Verify the evaluation fee payment server-side (Stripe card / Clozer).
+    evalPayment = await verifyEvaluationPaymentForCreate({
+      body: req.body,
+      user,
+      isOffPlan: false,
+    })
+    if (!evalPayment.ok) {
+      const { status, message } = evalPayment
+      evalPayment = null
+      await session.abortTransaction()
+      session.endSession()
+      return res.status(status).json({ message })
+    }
+
     const createPdt = await Jewelry.create([req.body], { session })
+    await evalPayment.markUsed(createPdt?.[0]?._id, 'jewelry')
 
     const paidViaClozer =
       req.body?.payment_provider === 'clozer' ||
@@ -204,6 +221,7 @@ const createProduct = asyncHandler(async (req, res) => {
       })
     }
   } catch (err) {
+    await evalPayment?.release?.()
     await session.abortTransaction()
     res.status(500).json({
       message: 'Error creating Jewelry or updating request or updating report',
@@ -672,6 +690,9 @@ const updateProduct = asyncHandler(async (req, res) => {
         req.body,
         req.user,
       )
+
+      // Recorded evaluation-fee payment is server-owned (admin only).
+      protectEvaluationFeeFieldsOnUpdate(req.body, req.user)
 
       // Update slug if title is provided
       if (req.body.title) {

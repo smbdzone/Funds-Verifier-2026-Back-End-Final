@@ -51,6 +51,7 @@ import {
 } from '../middlewares/rateLimiter.js'
 import { authorize } from '../middlewares/advancedRBAC.js'
 import { authorizeUserByUUID } from '../middlewares/authorizeUser.js'
+import { requireUaePassLoginToken } from '../middlewares/requireUaePassLoginToken.js'
 import {
   validateEmail,
   validateUUID,
@@ -254,6 +255,7 @@ router.post('/get-token', uaePassLogin)
 // are skipped). validateEmail runs first so the limiters can key on the email.
 router.post(
   '/store-user',
+  requireUaePassLoginToken,
   validateEmail,
   optionalAuthMiddleware,
   uaePassSignupLimiter,

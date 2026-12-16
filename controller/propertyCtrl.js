@@ -26,6 +26,7 @@ import {
 import { notifyFvListingPosted } from '../utils/fvPortalMail.js'
 import { stripe } from '../libs/stripe.js'
 import { AddPaymentJob } from '../utils/jobs/index.js'
+import { verifyEvaluationPaymentForCreate, protectEvaluationFeeFieldsOnUpdate } from '../utils/evaluationPayment.js'
 import UserPaymentDetails from '../models/UserPaymentDetails.js'
 import { PUBLIC_PROPERTY_FIELDS } from '../constants/publicFields.js'
 import {
@@ -124,6 +125,7 @@ const createProduct = asyncHandler(async (req, res) => {
   const session = await mongoose.startSession()
   session.startTransaction()
   const user = req.user
+  let evalPayment = null
 
   try {
     // Create the new Property
@@ -146,7 +148,22 @@ const createProduct = asyncHandler(async (req, res) => {
     const isOffPlan = isOffPlanAssetType(req.body.assetType)
     applyOffPlanAutoApproval(req.body)
 
+    // Verify the evaluation fee payment server-side (Stripe card / Clozer).
+    evalPayment = await verifyEvaluationPaymentForCreate({
+      body: req.body,
+      user,
+      isOffPlan: isOffPlan,
+    })
+    if (!evalPayment.ok) {
+      const { status, message } = evalPayment
+      evalPayment = null
+      await session.abortTransaction()
+      session.endSession()
+      return res.status(status).json({ message })
+    }
+
     const createPdt = await Property.create([req.body], { session })
+    await evalPayment.markUsed(createPdt?.[0]?._id, 'property')
 
     // Deferred Stripe evaluation fee — skip for off-plan and Clozer installments
     const paidViaClozer =
@@ -168,7 +185,8 @@ const createProduct = asyncHandler(async (req, res) => {
           jobId: PaymentDetails?._id,
           assetId: createPdt?.[0]?.uuid,
           assetType: 'property',
-          PaymentDetailsId: PaymentDetails?.uuid,
+          // The worker looks this up by _id (same as car/boat/jewelry).
+          PaymentDetailsId: PaymentDetails?._id,
           userId: createPdt?.[0]?.userId,
         })
       } catch (error) {
@@ -253,6 +271,7 @@ const createProduct = asyncHandler(async (req, res) => {
     }
     return
   } catch (err) {
+    await evalPayment?.release?.()
     await session.abortTransaction()
     session.endSession()
     res.status(500).json({
@@ -851,6 +870,8 @@ const updateProduct = asyncHandler(async (req, res) => {
         req.body,
         req.user,
       )
+      // Recorded evaluation-fee payment is server-owned (admin only).
+      protectEvaluationFeeFieldsOnUpdate(req.body, req.user)
 
       // Update slug if title is provided (keep unique across listings)
       if (req.body.title) {

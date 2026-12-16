@@ -6,17 +6,20 @@ import {
   getRequestById,
 } from '../controller/transactionCtrl.js'
 import { authMiddleware } from '../middlewares/authMiddleware.js'
-import { authorizeUserByUUID } from '../middlewares/authorizeUser.js'
+import { adminOnly } from '../middlewares/adminOnly.js'
 
 const router = express.Router()
-router.post('/', authMiddleware, authorizeUserByUUID, createRequest)
-router.get('/', getRequests)
-router.get('/transaction/:id', getRequestById)
-router.put(
-  '/transaction/:id',
-  authMiddleware,
-  authorizeUserByUUID,
-  updateRequest
-)
+
+// Logged-in user records their own payment; the owner is set from the token.
+router.post('/', authMiddleware, createRequest)
+
+// Admins see every transaction; other users see only their own.
+router.get('/', authMiddleware, getRequests)
+
+// Owner or admin only.
+router.get('/transaction/:id', authMiddleware, getRequestById)
+
+// Changing a transaction (status, amounts, provider data) is admin-only.
+router.put('/transaction/:id', ...adminOnly, updateRequest)
 
 export default router
