@@ -185,7 +185,8 @@ const createProduct = asyncHandler(async (req, res) => {
           jobId: PaymentDetails?._id,
           assetId: createPdt?.[0]?.uuid,
           assetType: 'property',
-          PaymentDetailsId: PaymentDetails?.uuid,
+          // The worker looks this up by _id (same as car/boat/jewelry).
+          PaymentDetailsId: PaymentDetails?._id,
           userId: createPdt?.[0]?.userId,
         })
       } catch (error) {
