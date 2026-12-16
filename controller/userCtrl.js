@@ -45,6 +45,7 @@ import {
   sanitizeOtpCode,
 } from '../utils/loginOtp.js'
 import sendLoginOtpEmail from '../utils/loginOtpMail.js'
+import { issueUaePassLoginToken } from '../utils/uaePassLoginToken.js'
 
 // Base cookie options object
 const isProd = process.env.NODE_ENV === 'production'
@@ -402,16 +403,28 @@ const uaePassLogin = asyncHandler(async (req, res) => {
 
     const userInfo = await userInfoResponse.json()
 
+    if (!userInfoResponse.ok) {
+      return res.status(userInfoResponse.status).json(userInfo)
+    }
+
+    // Identity verified by UAE PASS: hand the browser a short-lived signed
+    // token that /store-user requires. /store-user trusts only this token.
+    const uaePassToken = userInfo?.email
+      ? issueUaePassLoginToken(userInfo)
+      : undefined
+
     const userExist = await User.findOne({
       email: userInfo?.email,
       isDeleted: false,
     }).select('-password')
 
     if (userExist) {
-      return res.status(200).json({ message: 'User exist', user: userInfo })
+      return res
+        .status(200)
+        .json({ message: 'User exist', user: userInfo, uaePassToken })
     }
 
-    return res.status(userInfoResponse.status).json(userInfo)
+    return res.status(200).json({ ...userInfo, uaePassToken })
   } catch (error) {
     return res.status(500).json({
       error: 'Failed to fetch token or user info',
@@ -1580,6 +1593,39 @@ const deleteUser = asyncHandler(async (req, res) => {
   }
 })
 
+// Fields a user may edit on their own profile (PUT /user/update/:id).
+const PROFILE_SCALAR_FIELDS = [
+  'name',
+  'lastname',
+  'phone',
+  'country',
+  'city',
+  'address',
+  'profileImage',
+  'gender',
+  'dateOfBirth',
+  'maritalStatus',
+  'about',
+]
+const PROFILE_OBJECT_FIELDS = [
+  'electronicConsent',
+  'personalDetails',
+  'emiratesId',
+  'professionalBackground',
+]
+// financialInfo sub-fields; status is admin-only.
+const PROFILE_FINANCIAL_FIELDS = [
+  'verificationCertificate',
+  'fundsVerification',
+  'bankName',
+  'bankBranch',
+  'city',
+  'country',
+]
+
+const isPlainObject = (v) =>
+  v !== null && typeof v === 'object' && !Array.isArray(v)
+
 const updateUser = asyncHandler(async (req, res) => {
   const loggedInUser = req.userResource
   try {
@@ -1699,12 +1745,40 @@ const updateUser = asyncHandler(async (req, res) => {
       return res.json(sanitizedUser)
     }
 
-    const updatePayload = { ...req.body }
-    // Role changes are not allowed from profile update endpoint for any user.
-    delete updatePayload.role
-    // Developers cannot self-approve KYC via profile update.
-    delete updatePayload.developerKyc
-    delete updatePayload.userState
+    // Allow-list: only these fields can be changed from the profile screen.
+    // Everything else (role, userState, email, isEmailVerified, refreshToken,
+    // password, uuid, developerKyc, tokens, ...) is ignored. Admin-controlled
+    // and security fields have their own endpoints.
+    const body = req.body || {}
+
+    // Email can't be changed here: there is no verification step, and the
+    // email is the login identity (UAE PASS links accounts by email). The
+    // profile forms resend the current email, so an unchanged value is fine.
+    if (
+      body.email !== undefined &&
+      String(body.email).trim().toLowerCase() !==
+        String(loggedInUser?.email || '').trim().toLowerCase()
+    ) {
+      return res.status(400).json({
+        message:
+          'Email address cannot be changed from your profile. Please contact support.',
+      })
+    }
+
+    const updatePayload = {}
+    for (const key of PROFILE_SCALAR_FIELDS) {
+      const value = body[key]
+      if (value === undefined) continue
+      if (value !== null && typeof value === 'object') continue
+      updatePayload[key] = value
+    }
+    for (const key of PROFILE_OBJECT_FIELDS) {
+      const value = body[key]
+      if (isPlainObject(value)) updatePayload[key] = value
+    }
+    if (isPlainObject(body.financialInfo)) {
+      updatePayload.financialInfo = body.financialInfo
+    }
 
     if (updatePayload.emiratesId) {
       try {
@@ -1723,14 +1797,30 @@ const updateUser = asyncHandler(async (req, res) => {
       const fi = { ...updatePayload.financialInfo }
       delete updatePayload.financialInfo
 
-      if (fi.status === undefined) {
-        fi.status = loggedInUser?.financialInfo?.status || 'Pending'
-      }
+      // Proof-of-funds status is admin-controlled only (see
+      // UpdateUsersFinancialInfo). Never accept it from the user.
+      delete fi.status
+
+      const existingFi = loggedInUser?.financialInfo || {}
+      let fundsEvidenceChanged = false
 
       for (const [key, value] of Object.entries(fi)) {
-        if (value !== undefined && value !== null) {
+        if (!PROFILE_FINANCIAL_FIELDS.includes(key)) continue
+        if (value !== undefined && value !== null && typeof value !== 'object') {
           updatePayload[`financialInfo.${key}`] = value
+          if (
+            ['fundsVerification', 'verificationCertificate'].includes(key) &&
+            String(value) !== String(existingFi[key] ?? '')
+          ) {
+            fundsEvidenceChanged = true
+          }
         }
+      }
+
+      // Changing the declared amount or the certificate invalidates any prior
+      // approval: send it back for admin review.
+      if (fundsEvidenceChanged) {
+        updatePayload['financialInfo.status'] = 'Pending'
       }
     }
 

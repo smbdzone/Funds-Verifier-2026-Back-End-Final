@@ -73,6 +73,7 @@ import {
   notifyAssetHolderListingApproved,
 } from '../helper/notifyAssetHolderListingEvents.js'
 import { AddPaymentJob } from '../utils/jobs/index.js'
+import { verifyEvaluationPaymentForCreate, protectEvaluationFeeFieldsOnUpdate } from '../utils/evaluationPayment.js'
 import UserPaymentDetails from '../models/UserPaymentDetails.js'
 import { PUBLIC_CAR_FIELDS } from '../constants/publicFields.js'
 import {
@@ -107,6 +108,7 @@ const createProduct = asyncHandler(async (req, res) => {
   const session = await mongoose.startSession()
   session.startTransaction()
   const user = req.user
+  let evalPayment = null
 
   try {
     // Create the new Car
@@ -129,7 +131,22 @@ const createProduct = asyncHandler(async (req, res) => {
     stripNullPremiumRefs(req.body)
     sanitizeListingMediaObjectIds(req.body)
 
+    // Verify the evaluation fee payment server-side (Stripe card / Clozer).
+    evalPayment = await verifyEvaluationPaymentForCreate({
+      body: req.body,
+      user,
+      isOffPlan: false,
+    })
+    if (!evalPayment.ok) {
+      const { status, message } = evalPayment
+      evalPayment = null
+      await session.abortTransaction()
+      session.endSession()
+      return res.status(status).json({ message })
+    }
+
     const createPdt = await Car.create([req.body], { session })
+    await evalPayment.markUsed(createPdt?.[0]?._id, 'car')
 
     const paidViaClozer =
       req.body?.payment_provider === 'clozer' ||
@@ -210,6 +227,7 @@ const createProduct = asyncHandler(async (req, res) => {
       console.log({ error: error?.message })
     }
   } catch (err) {
+    await evalPayment?.release?.()
     await session.abortTransaction()
     res.status(500).json({
       message: 'Error creating car or updating request or updating Report',
@@ -694,6 +712,9 @@ const updateProduct = asyncHandler(async (req, res) => {
         req.body,
         req.user,
       )
+
+      // Recorded evaluation-fee payment is server-owned (admin only).
+      protectEvaluationFeeFieldsOnUpdate(req.body, req.user)
 
       if (req.body.bodyType && !req.body.carType) {
         req.body.carType = req.body.bodyType
